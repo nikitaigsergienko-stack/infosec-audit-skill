@@ -1,0 +1,32 @@
+# Python and editors
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+*.egg-info/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local configuration, credentials and audit data
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.db
+*.db-*
+*.sqlite*
+*.zip
+*.part
+*.log
+**/kev.json
+/history/
+/reports/
+/evidence*.json
+/infosec-audit/history/
+/infosec-audit/cve/

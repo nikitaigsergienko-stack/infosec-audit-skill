@@ -1,0 +1,4 @@
+interface:
+  display_name: "Аудит информационной безопасности"
+  short_description: "Проверить проект и составить план исправлений"
+  default_prompt: "$infosec-audit"
