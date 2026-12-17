@@ -103,14 +103,20 @@ def findings(checks):
 
 def markdown(report):
     lines = [f"# Аудит · {safe(report['project'])}", '']
+    missing_db = report.get('catalog', {}).get('available') is False
+    if missing_db:
+        lines += ['Аудит неполный. База уязвимостей недоступна. Сверка версий пропущена. '
+                  'При наличии интернета выполните `$infosec-audit Обнови базу` и повторите аудит.']
     rows = sorted(findings(report['checks']), key=lambda row: row[0])
     if rows:
+        if missing_db:
+            lines.append('')
         lines += ['| Что выявлено | Как исправить |', '|---|---|']
         for _, problem, action in dict.fromkeys(rows):
             lines.append(f'| {safe(problem)} | {safe(action)} |')
-    else:
+    elif not missing_db:
         lines.append('В выполненных проверках проблем не выявлено.')
-    if any(check['missing'] for check in report['checks'].values()):
+    if not missing_db and any(check['missing'] for check in report['checks'].values()):
         lines += ['', 'Часть проверок не завершена из-за нехватки данных.']
     return '\n'.join(lines)+'\n'
 

@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'infosec-audit' / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
@@ -221,6 +222,59 @@ services:
                               'network':result([issue('db','high','public','restrict')])})
         self.assertEqual([r['stage'] for r in rows], [1,2,3,4])
         self.assertTrue(all(r['rollback'] and r['verify'] for r in rows))
+
+    def launch_skill(self, *args):
+        import io
+        import os
+        from contextlib import chdir, redirect_stderr, redirect_stdout
+        import audit
+
+        output = io.StringIO()
+        with (
+            chdir(self.root),
+            patch.dict(os.environ, INFOSEC_AUDIT_HOME=str(self.home)),
+            patch.object(sys, 'argv', ['audit.py', *args]),
+            redirect_stdout(output),
+            redirect_stderr(io.StringIO()),
+        ):
+            audit.main()
+        paths = json.loads(output.getvalue())
+        return json.loads(Path(paths['json']).read_bytes()), Path(paths['markdown']).read_text('utf8')
+
+    def test_first_launch_builds_catalog_before_checking_packages_once(self):
+        self.feeds()
+        self.write('package-lock.json', {'lockfileVersion': 3, 'packages': {
+            '': {}, 'node_modules/demo': {'version': '1.0.0'}}})
+        with patch('audit.update', side_effect=lambda home: self.build()) as refresh:
+            first, _ = self.launch_skill()
+            refresh.assert_called_once_with(self.home.resolve())
+            self.assertEqual(first['checks']['npm']['observations'][0]['id'], self.id)
+            second, _ = self.launch_skill()
+            self.assertTrue(second['catalog']['available'])
+            refresh.assert_called_once()
+
+    def test_first_launch_failure_reports_gap_and_retries(self):
+        self.feeds()
+        with patch('audit.update', side_effect=OSError('offline')):
+            report, brief = self.launch_skill('audit', '.', '--ensure-db')
+        self.assertFalse(report['catalog']['available'])
+        self.assertNotEqual(report['summary']['verdict'], 'ready')
+        self.assertIn('База уязвимостей недоступна', brief)
+        self.assertIn('Обнови базу', brief)
+        self.assertNotIn('проблем не выявлено', brief)
+        self.assertNotIn('Часть проверок не завершена', brief)
+        with patch('audit.update', side_effect=lambda home: self.build()):
+            retry, _ = self.launch_skill()
+        self.assertTrue(retry['catalog']['available'])
+
+    def test_explicit_offline_audit_never_attempts_setup(self):
+        self.write('compose.yml', 'services: {api: {privileged: true}}')
+        with patch('audit.update') as refresh:
+            report, brief = self.launch_skill('audit', '.')
+        refresh.assert_not_called()
+        self.assertEqual(report['checks']['containers']['state'], 'fail')
+        self.assertIn('База уязвимостей недоступна', brief)
+        self.assertIn('Что выявлено', brief)
 
     def test_offline_cli(self):
         import subprocess

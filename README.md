@@ -5,7 +5,7 @@
 [![Tests](https://github.com/nikitaigsergienko-stack/infosec-audit-skill/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/nikitaigsergienko-stack/infosec-audit-skill/actions/workflows/tests.yml)
 ![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-24577a)
 ![Codex Skill](https://img.shields.io/badge/Codex-Skill-13695b)
-![Offline audit](https://img.shields.io/badge/Audit-offline-13695b)
+![Local database](https://img.shields.io/badge/Database-local-13695b)
 
 **Проверьте проект перед деплоем одной командой.** Скилл сверит зависимости с локальной базой уязвимостей, проверит конфигурацию и покажет, что исправить в первую очередь.
 
@@ -16,6 +16,11 @@
 ```text
 $infosec-audit
 ```
+
+При первом запуске скилл сам скачает справочники CVE, OSV и KEV и соберёт локальную базу SQLite. Планируйте около 1 ГБ трафика и 3 ГБ свободного места. Время загрузки зависит от скорости соединения. Следующий аудит использует готовую базу без сети.
+
+> [!TIP]
+> **Уже скачали предыдущую версию без базы?** Введите в Codex `$infosec-audit Обнови базу`, дождитесь завершения и повторите `$infosec-audit`. Переустановка для этого не нужна.
 
 ### Пример отчёта
 
@@ -30,7 +35,7 @@ $infosec-audit
 <a id="install"></a>
 ## Установка
 
-Понадобятся Codex, Git, Python 3.12+ с SQLite и около 3 ГБ места для первой сборки базы. Устанавливайте скилл **вне проверяемого проекта**. Для загрузки справочников нужен интернет.
+Понадобятся Codex, Git и Python 3.12+ с SQLite. Устанавливайте скилл **вне проверяемого проекта**.
 
 <details open>
 <summary><strong>Windows · PowerShell</strong></summary>
@@ -45,9 +50,6 @@ $skill = "$HOME\.agents\skills\infosec-audit"
 if (Test-Path -LiteralPath $skill) { throw "Скилл уже установлен" }
 New-Item -ItemType Directory -Force "$HOME\.agents\skills" | Out-Null
 Copy-Item -LiteralPath .\infosec-audit -Destination $skill -Recurse
-
-python -I -B "$skill\scripts\audit.py" update
-python -I -B "$skill\scripts\audit.py" status
 ```
 
 </details>
@@ -66,16 +68,13 @@ python -I -B -c "import yaml, sqlite3"
 skill="$HOME/.agents/skills/infosec-audit"
 mkdir -p "$HOME/.agents/skills"
 mkdir "$skill" && cp -R infosec-audit/. "$skill/"
-
-python -I -B "$skill/scripts/audit.py" update
-python -I -B "$skill/scripts/audit.py" status
 ```
 
 Запускайте Codex из терминала с активным окружением, чтобы команда `python` находила PyYAML.
 
 </details>
 
-Когда `status` показывает `"available": true` и `"stale": []`, откройте новую сессию Codex в каталоге своего приложения. Для первого запуска достаточно `$infosec-audit`. Среда по умолчанию — `production`.
+Откройте новую сессию Codex в каталоге своего приложения и запустите `$infosec-audit`. Среда по умолчанию — `production`. Для проверки базы попросите `$infosec-audit Покажи статус базы`. Поле `"available": true` означает, что база доступна, а `"stale": []` — что все источники актуальны по [правилам свежести](docs/guide.md#работа-со-справочниками).
 
 > [!TIP]
 > Если `import yaml` не проходит, проверьте, что Codex использует тот же Python, куда установлен PyYAML. Изолированный режим `-I` исключает пользовательский каталог пакетов.
@@ -99,6 +98,7 @@ python -I -B "$skill/scripts/audit.py" status
 | Запрос в Codex | Результат |
 |---|---|
 | `$infosec-audit` | Полная локальная проверка текущего каталога |
+| `$infosec-audit Проверь без сети` | Проверка без загрузки справочников, даже если база отсутствует |
 | `$infosec-audit Объясни CVE-2021-23337` | Справка по записи из локальной базы |
 | `$infosec-audit Обнови базу` | Загрузка справочников и пересборка SQLite |
 | `$infosec-audit Повтори проверку и покажи изменения` | Сравнение с предыдущим запуском для той же среды и профиля |
@@ -117,8 +117,10 @@ Get-Content -LiteralPath $result.markdown -Encoding UTF8
 Другую среду и файл подтверждений можно указать явно
 
 ```powershell
-python -I -B $audit audit . --environment staging --evidence "$HOME\staging.json"
+python -I -B $audit audit . --ensure-db --environment staging --evidence "$HOME\staging.json"
 ```
+
+Для проверки строго без сети используйте `python -I -B $audit audit .` без флага `--ensure-db`.
 
 Код возврата 0 означает, что проверка завершилась. Поле `summary.verdict` содержит рекомендацию — `ready` (критерии выполнены), `hold` (отложить выпуск) или `incomplete` (не хватает данных).
 
@@ -129,7 +131,7 @@ python -I -B $audit audit . --environment staging --evidence "$HOME\staging.json
 <details>
 <summary><strong>Хранение данных и обновления</strong></summary>
 
-Аудит читает локальную базу. Только команда `update` загружает [CVE List](https://github.com/CVEProject/cvelistV5/releases), [OSV для npm](https://google.github.io/osv.dev/data/) и [CISA KEV](https://github.com/cisagov/kev-data). Состав проекта в эти сервисы не отправляется. Если базы ещё нет, проверки конфигурации продолжат работать.
+Первая сборка и команда `update` загружают [CVE List](https://github.com/CVEProject/cvelistV5/releases), [OSV для npm](https://google.github.io/osv.dev/data/) и [CISA KEV](https://github.com/cisagov/kev-data). Состав проекта в эти сервисы не отправляется. Если загрузка сорвётся, скилл проверит конфигурацию и укажет в отчёте, что сверка версий пропущена. При следующем обычном запуске он снова попробует создать базу. Для обновления устаревшей базы используйте `$infosec-audit Обнови базу`.
 
 По умолчанию база, архивы и история находятся в `%LOCALAPPDATA%\infosec-audit` на Windows и `~/.local/share/infosec-audit` на macOS и Linux. Через `INFOSEC_AUDIT_HOME` можно задать другой каталог за пределами проекта.
 

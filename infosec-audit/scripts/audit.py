@@ -1,4 +1,4 @@
-"""Run with python -I -B audit.py to audit the current project."""
+"""First run builds the local catalog. Use audit.py audit . to stay offline."""
 import argparse
 import datetime as dt
 import hashlib
@@ -18,10 +18,25 @@ from cards import describe
 from catalog import lookup
 
 
-def audit(root, home, environment, proof=None):
+def prepare_catalog(home, ensure_db):
+    db = home / 'index.db'
+    catalog = status(db)
+    if not ensure_db or catalog['available']:
+        return catalog
+    print('Building local CVE/OSV/KEV database. This may take several minutes.', file=sys.stderr)
+    try:
+        update(home)
+    except Exception as exc:
+        # A failed download or import must not prevent the other local checks.
+        print(f'Database setup failed ({type(exc).__name__}). Continuing offline.', file=sys.stderr)
+    return status(db)
+
+
+def audit(root, home, environment, proof=None, *, ensure_db=False):
     root = root.resolve(strict=True)
     if home.is_relative_to(root):
         raise ValueError('Хранилище должно быть вне проверяемого проекта')
+    catalog = prepare_catalog(home, ensure_db)
     now = dt.datetime.now(dt.UTC)
     evidence = {}
     limits = ['Проверены локальные файлы. Аудит не подключался к серверу.',
@@ -34,9 +49,7 @@ def audit(root, home, environment, proof=None):
             limits.append('Файл доказательств не принят. Сверить проект, среду, дату и поля.')
     project = inspect_project(root, evidence)
     project.public['software'] = evidence.get('software', [])
-    db = home / 'index.db'
-    catalog = status(db, now)
-    checks = evaluate(project, db, catalog)
+    checks = evaluate(project, home / 'index.db', catalog)
     report = dict(project=root.name, time=now.isoformat(timespec='microseconds'),
                   environment=environment, profile=PROFILE, inventory=project.public,
                   evidence_date=evidence.get('checked'), sources=sorted(project.files), limits=limits,
@@ -56,7 +69,9 @@ def main():
     scan.add_argument('root', type=Path)
     scan.add_argument('--environment', default='production', type=label)
     scan.add_argument('--evidence', type=Path)
-    args = parser.parse_args(sys.argv[1:] or ['audit', '.'])
+    scan.add_argument('--ensure-db', action='store_true',
+                      help='Загрузить справочники, если локальная база недоступна')
+    args = parser.parse_args(sys.argv[1:] or ['audit', '.', '--ensure-db'])
     base = Path(os.getenv('LOCALAPPDATA') or Path.home()/'.local'/'share')
     home = Path(os.getenv('INFOSEC_AUDIT_HOME') or base/'infosec-audit').resolve()
     if args.action == 'update':
@@ -68,7 +83,7 @@ def main():
     elif args.action == 'status':
         output = status(home/'index.db')
     else:
-        output = audit(args.root, home, args.environment, args.evidence)
+        output = audit(args.root, home, args.environment, args.evidence, ensure_db=args.ensure_db)
     print(json.dumps(output))
 
 
