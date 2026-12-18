@@ -3,6 +3,7 @@ import contextlib
 import json
 import re
 import sqlite3
+from packaging.version import Version
 
 from catalog import read_record
 from products import candidates, consensus
@@ -20,16 +21,16 @@ def semver(value):
     return int(m[1]), int(m[2]), int(m[3]), not pre, suffix
 
 
-def interval(events, version):
+def interval(events, version, parse=semver):
     active = False
     if not events:
         raise ValueError
     for event in events:
         ((key, value),) = event.items()
         if key == 'introduced':
-            active = value == '0' or version >= semver(value)
+            active = value == '0' or version >= parse(value)
         elif key in ('fixed', 'last_affected', 'limit'):
-            end = semver(value)
+            end = parse(value)
             if active and (version < end or (key == 'last_affected' and version == end)):
                 return True, value if key == 'fixed' else None
             active = False
@@ -38,16 +39,24 @@ def interval(events, version):
     return active, None
 
 
-def affected(spec, value):
+def affected(spec, value, parse=semver):
     ranges = spec.get('ranges', [])
     explicit = value in spec.get('versions', [])
     unknown = not ranges and not spec.get('versions')
+    if parse is Version and not explicit:
+        for raw in spec.get('versions', []):
+            try:
+                if Version(value) == Version(raw):
+                    explicit = True
+                    break
+            except (ValueError, TypeError):
+                unknown = True
     for r in ranges:
         if r.get('type') not in ('SEMVER', 'ECOSYSTEM'):
             unknown = True
             continue
         try:
-            hit, fix = interval(r['events'], semver(value))
+            hit, fix = interval(r['events'], parse(value), parse)
             if hit:
                 return True, fix
         except (ValueError, TypeError, KeyError):
@@ -55,10 +64,10 @@ def affected(spec, value):
     return (True if explicit else None if unknown else False), None
 
 
-def verify_fixes(record, key, entry, gaps):
+def verify_fixes(record, key, entry, gaps, parse):
     supported = []
     for fix in entry['fixed']:
-        status = consensus(record, key, fix, semver)
+        status = consensus(record, key, fix, parse)
         if status == 'unaffected':
             supported.append(fix)
             continue
@@ -73,20 +82,30 @@ def verify_fixes(record, key, entry, gaps):
 def check_packages(db, packages, clearances=None):
     matches, gaps = [], []
     with contextlib.closing(sqlite3.connect(db.resolve().as_uri()+'?mode=ro', uri=True)) as conn:
+        modern = conn.execute('PRAGMA user_version').fetchone()[0] == 3
         for package in packages:
+            ecosystem = package.get('ecosystem','npm')
+            parse = Version if ecosystem == 'PyPI' else semver
+            if not modern and ecosystem != 'npm':
+                gaps.append(dict(package,reason='Обновить базу'))
+                continue
             try:
-                semver(package['version'])
+                parse(package['version'])
             except ValueError:
                 gaps.append(dict(package, reason='version'))
                 continue
             merged = {}
             reviewed = set()
             negative = {}
-            rows = conn.execute('SELECT id,aliases,severity,spec FROM npm WHERE name=?', (package['name'],))
+            if modern:
+                rows = conn.execute('SELECT id,aliases,severity,spec FROM packages WHERE ecosystem=? AND name=?',
+                                    (ecosystem,package['name']))
+            else:
+                rows = conn.execute('SELECT id,aliases,severity,spec FROM npm WHERE name=?', (package['name'],))
             for osv, aliases, severity, spec in rows:
                 ids = json.loads(aliases)
                 reviewed.update(ids)
-                hit, fixed = affected(json.loads(spec), package['version'])
+                hit, fixed = affected(json.loads(spec), package['version'], parse)
                 if hit is None:
                     gaps.append(dict(package, reason=osv))
                 elif not hit and clearances is not None:
@@ -110,11 +129,11 @@ def check_packages(db, packages, clearances=None):
                     rank = {'CRITICAL': 4, 'HIGH': 3, 'MODERATE': 2, 'LOW': 1}
                     if rank.get(severity, 0) > rank.get(entry['severity'], 0):
                         entry['severity'] = severity
-            key = 'npm/'+package['name']
+            key = ecosystem+'/'+package['name']
             exact = set(candidates(conn, key))
             for cid in sorted(exact):
                 record = read_record(conn, cid)
-                state = consensus(record, key, package['version'], semver)
+                state = consensus(record, key, package['version'], parse)
                 if state == 'unknown':
                     gaps.append(dict(package, id=cid, reason=cid+' — проверить условия CVE'))
                     negative.pop(cid, None)
@@ -130,7 +149,7 @@ def check_packages(db, packages, clearances=None):
                 elif state == 'unaffected':
                     negative.setdefault(cid, set()).add('direct-cve')
                 if cid in merged:
-                    verify_fixes(record, key, merged[cid], gaps)
+                    verify_fixes(record, key, merged[cid], gaps, parse)
             if clearances is not None:
                 for identifier, refs in negative.items():
                     if identifier.startswith('CVE-') and not conn.execute(
@@ -139,6 +158,7 @@ def check_packages(db, packages, clearances=None):
                     target = f"{package['source']}#{package['location']}#{identifier}"
                     clearances[target] = sorted(refs)
             weak = candidates(conn, 'name/'+package['name'].lower())
+            weak += candidates(conn, 'coordinate/pkg:'+key.lower())
             for cid in sorted(set(weak)-exact-reviewed):
                 gaps.append(dict(package, id=cid, reason=cid+' — уточнить идентификатор пакета'))
             matches.extend(merged.values())

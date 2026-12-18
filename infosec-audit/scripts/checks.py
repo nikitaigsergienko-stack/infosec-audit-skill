@@ -2,16 +2,8 @@ import ipaddress
 import re
 
 from inventory import StrictLoader
-
-
-def result(issues=(), missing=(), observations=(), excluded=None):
-    state = 'fail' if issues else 'unknown' if missing else 'na' if excluded else 'pass'
-    return dict(state=state, issues=list(issues), missing=list(missing),
-                observations=list(observations), excluded=excluded)
-
-
-def issue(target, risk, detail, action, confidence='high'):
-    return dict(target=target, risk=risk, detail=detail, action=action, confidence=confidence)
+from findings import issue, result
+import hardening
 
 
 def binding(entry):
@@ -34,6 +26,10 @@ def perimeter(project):
         absent.append('Сверить объединённую конфигурацию Compose')
     ports, container, seen, routes, missing = [], [], [], [], []
     for source, config in project.compose.items():
+        if any(not isinstance(config.get(k, []), list) for k in ('cap_add','security_opt')):
+            absent.append(source)
+        else:
+            container.extend(hardening.container_issues(source,config))
         if any(k in config for k in ('extends', '<<', 'profiles')):
             absent.append(source)
         if config.get('network_mode'):
@@ -141,6 +137,7 @@ def actions_check(project):
         try:
             workflow = yaml.load(project.files[path], Loader=StrictLoader)
             default = workflow.get('permissions')
+            issues.extend(hardening.workflow_issues(path, workflow['jobs']))
             scopes = [default] + [job.get('permissions', default) for job in workflow['jobs'].values()]
             for scope in scopes:
                 if scope == 'write-all' or isinstance(scope, dict) and 'write' in scope.values():
@@ -172,13 +169,20 @@ def dependencies(inv, db, info):
     from matching import check_packages
     gaps = ['Подключить проверку формата — '+path for path in inv['unsupported']]
     locks = inv['locks']
-    gaps.extend(p for p in inv['gaps'] if p.endswith('package-lock.json'))
-    gaps.extend('Сверить манифест с lock-файлом — '+p for p in inv['manifests']
-                if p.removesuffix('package.json')+'package-lock.json' not in locks)
+    from packages import FORMATS
+    gaps.extend(p for p in inv['gaps'] if p.split('/')[-1] in FORMATS)
+    gaps.extend('Не все версии определены — '+p for p in inv['dependency_gaps'])
+    for path in inv['manifests']:
+        folder, _, name = path.rpartition('/')
+        ecosystem = 'npm' if name == 'package.json' else 'PyPI'
+        if not any(p.rpartition('/')[0] == folder and FORMATS[p.split('/')[-1]] == ecosystem for p in locks):
+            gaps.append('Сверить манифест с lock-файлом — '+path)
     if not locks:
-        gaps.append('Нужен package-lock.json v2 или v3')
+        gaps.append('Нужны зафиксированные версии зависимостей')
     if not info['available']:
         return result(missing=gaps+['Загрузить или восстановить базу'])
+    absent = set(inv['ecosystems']) - set(info.get('ecosystems',['npm']))
+    gaps.extend('Нет данных OSV для '+key for key in sorted(absent))
     if info['stale']:
         gaps.append('Обновить ' + ', '.join(info['stale']))
     try:
@@ -198,7 +202,7 @@ def dependencies(inv, db, info):
                               + (' (CISA KEV)' if hit['kev'] else '') + '. Эксплуатируемость не установлена',
                               fix+'. Проверить совместимость, обновить пакет и lock-файл, повторить тесты'))
     return dict(result(problems, gaps, hits), reviews=unknown,
-                cleared={} if info['stale'] else clearances)
+                cleared={} if info['stale'] or absent else clearances)
 
 
 def evaluate(project, db, info):
@@ -211,6 +215,7 @@ def evaluate(project, db, info):
         scope.append('Сверить ОС, платформу и полный перечень сервисов с развёрнутой средой')
     controls = project.evidence.get('controls', {})
     checks = dict(scope=result(missing=scope, observations=[server] if server else []),
+                  build=hardening.builds(project), nginx=hardening.nginx(project),
                   npm=dependencies(inv, db, info), software=assess_software(db, project.evidence, info),
                   **perimeter(project), **application(project))
     for name, proof in PROOFS.items():
@@ -225,6 +230,10 @@ def evaluate(project, db, info):
             checks[name] = result(excluded='Нет постоянных данных, '+project.evidence['stateless_ref'])
         else:
             checks[name] = result(missing=[proof])
+    cookies = list(hardening.cookie_issues(project))
+    if cookies:
+        session = checks['sessions']
+        checks['sessions'] = result(session['issues'] + cookies, session['missing'], session['observations'])
     if not inv['workflows'] and project.evidence.get('no_actions_ref') and not any(
             path.startswith('.github/workflows/') for path in inv['gaps']):
         checks['actions'] = result(excluded='Нет GitHub Actions, '+project.evidence['no_actions_ref'])

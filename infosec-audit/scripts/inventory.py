@@ -7,7 +7,9 @@ from pathlib import Path
 
 import yaml
 
-PROFILE = 'web-2'
+from packages import FORMATS, collect
+
+PROFILE = 'web-3'
 
 
 class StrictLoader(yaml.BaseLoader):
@@ -25,8 +27,10 @@ class StrictLoader(yaml.BaseLoader):
 
 
 RULES = {
+    'build': 'Проверены настройки сборки образа',
+    'nginx': 'Проверены настройки каталогов и HTTPS-бэкендов Nginx',
     'scope': 'Подтверждены среда, ОС, платформа и список сервисов',
-    'npm': 'Нет известных совпадений npm по актуальным данным',
+    'npm': 'Проверены зависимости проекта по актуальным данным',
     'software': 'Проверены заявленные серверные пакеты и бюллетени',
     'ports': 'Кроме 80 и 443 нет публикаций на всех интерфейсах',
     'containers': 'Нет privileged и доступа к Docker socket',
@@ -43,8 +47,8 @@ RULES = {
     'restore': 'Есть протокол успешного пробного восстановления',
 }
 SKIP = {'.git', '.venv', 'node_modules', '__pycache__', 'vendor'}
-OTHER = {'yarn.lock', 'pnpm-lock.yaml', 'requirements.txt', 'poetry.lock', 'go.mod',
-         'Cargo.lock', 'pom.xml', 'composer.lock', 'uv.lock', 'Gemfile.lock', 'bun.lock'}
+OTHER = {'yarn.lock', 'go.mod', 'Cargo.lock', 'pom.xml', 'composer.lock', 'Gemfile.lock',
+         'bun.lock', 'Pipfile.lock', 'packages.lock.json', 'build.gradle', 'build.gradle.kts'}
 TOKEN = re.compile(r'[a-zA-Z0-9_@./:+-]{1,200}')
 
 
@@ -83,7 +87,7 @@ def inspect_project(root, evidence=None):
     if not root.is_dir():
         raise NotADirectoryError
     inv = dict(packages=[], services=[], nginx=[], workflows=[], gaps=[], server=None,
-               locks=[], unsupported=[], compose=[], manifests=[])
+               locks=[], unsupported=[], compose=[], manifests=[], dependency_gaps=[], ecosystems=[])
     project = Project(inv, {}, {}, evidence or {})
     gaps = inv['gaps']
     for directory, folders, names in os.walk(root, onerror=lambda _: gaps.append('unreadable')):
@@ -93,7 +97,9 @@ def inspect_project(root, evidence=None):
             path = file.relative_to(root).as_posix()
             if name in OTHER:
                 inv['unsupported'].append(path)
-            if name == 'package.json':
+            if name in FORMATS and FORMATS[name] not in inv['ecosystems']:
+                inv['ecosystems'].append(FORMATS[name])
+            if name in ('package.json','pyproject.toml'):
                 inv['manifests'].append(path)
             try:
                 if linked(file) or not file.is_file() or file.stat().st_size > 16_777_216:
@@ -127,9 +133,8 @@ def linked(path):
 
 def classify(project, path, name, text):
     inv = project.public
-    if name == 'package-lock.json':
-        inv['packages'].extend(read_packages(text, path))
-        inv['locks'].append(path)
+    if name in FORMATS:
+        collect(inv, path, name, text, read_packages, StrictLoader)
     if re.fullmatch(r'(docker-)?compose([.-].*)?\.ya?ml', name):
         inv['compose'].append(path)
         document = yaml.load(text, Loader=StrictLoader)

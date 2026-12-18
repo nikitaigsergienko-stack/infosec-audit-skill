@@ -40,8 +40,8 @@ def assess_software(db, evidence, info=None):
     if not items:
         return result(missing=['Предоставить версии Nginx, PostgreSQL и системных пакетов с поставщиком'])
     issues, missing, observations = [], [], []
-    if info and (not info['available'] or info.get('schema') != 2):
-        return result(missing=['Нужен индекс CVE web-2'])
+    if info and (not info['available'] or info.get('schema') not in (2, 3)):
+        return result(missing=['Нужен индекс CVE'])
     if info and info['stale']:
         missing.append('Обновить справочники серверных пакетов')
     with contextlib.closing(sqlite3.connect(db.resolve().as_uri()+'?mode=ro', uri=True)) as conn:

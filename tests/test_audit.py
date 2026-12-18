@@ -125,7 +125,7 @@ class Project(unittest.TestCase):
         dest = self.home / 'state'
         update(dest, fetch)
         db = dest / 'index.db'
-        self.assertEqual(status(db, dt.datetime(2027, 1, 1, tzinfo=dt.UTC))['stale'], ['CVE','OSV','KEV'])
+        self.assertEqual(status(db, dt.datetime(2027, 1, 1, tzinfo=dt.UTC))['stale'], ['CVE','npm','KEV'])
         self.assertEqual(status(self.home / 'missing')['available'], False)
         self.delta = self.delta.rename(self.home / '2026-12-18_delta_CVEs_at_0900Z.zip')
         with self.assertRaises(ValueError):
@@ -249,7 +249,10 @@ services:
             first, _ = self.launch_skill()
             refresh.assert_called_once_with(self.home.resolve())
             self.assertEqual(first['checks']['npm']['observations'][0]['id'], self.id)
-            second, _ = self.launch_skill()
+            from feeds import status
+            current = dict(status(self.db), stale=[], schema=3, ecosystems=['npm'])
+            with patch('audit.status', return_value=current):
+                second, _ = self.launch_skill()
             self.assertTrue(second['catalog']['available'])
             refresh.assert_called_once()
 

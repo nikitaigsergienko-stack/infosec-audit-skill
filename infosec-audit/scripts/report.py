@@ -42,7 +42,7 @@ def compare(report, previous):
             continue
         if check['missing'] or check['state'] != 'pass':
             continue
-        if rule in ('secrets', 'debug', 'containers', 'ports', 'actions', 'tls'):
+        if rule in ('secrets', 'debug', 'containers', 'ports', 'actions', 'tls', 'build', 'nginx'):
             file = target.split('#')[0].rsplit(':', 1)[0]
             if file not in report['sources']:
                 continue
@@ -62,7 +62,7 @@ def package_rows(key, check):
     for hit in check['observations']:
         if hit.get('state', 'affected') != 'affected':
             continue
-        name = hit['name']+' '+hit['version']
+        name = ('PyPI · ' if hit.get('ecosystem') == 'PyPI' else '') + hit['name']+' '+hit['version']
         if hit.get('service'):
             name += ' ('+hit['service']+')'
         if key == 'npm':
@@ -81,7 +81,7 @@ def package_rows(key, check):
         action = (f'Проверить совместимость и обновить до {version}' if version else
                   'Уточнить версию, устраняющую все найденные проблемы, и обновить пакет')
         if key == 'npm':
-            action += '. Обновить lock-файл и запустить тесты'
+            action += '. Обновить фиксацию версий и запустить тесты'
         else:
             action += '. Проверить установленную сборку'
         count = len(group['ids'])
@@ -96,28 +96,49 @@ def findings(checks):
         for item in check['issues']:
             target = item['target'].replace('#', ' · ')
             problem = target+' — '+item['detail']
-            if key in ('roles','auth','sessions','backup','restore','logs'):
+            if key in ('roles','auth','sessions','backup','restore','logs') and '#' not in item['target']:
                 problem = 'Проверка не пройдена — '+item['detail'].split(' — ')[0]
             yield PRIORITY.get(item['risk'], 2), problem, item['action']
 
 
 def markdown(report):
     lines = [f"# Аудит · {safe(report['project'])}", '']
-    missing_db = report.get('catalog', {}).get('available') is False
+    catalog = report.get('catalog', {})
+    missing_db = catalog.get('available') is False
+    inventory = report.get('inventory', {})
+    absent = set(inventory.get('ecosystems', [])) - set(catalog.get('ecosystems', ['npm']))
+    if not missing_db:
+        if absent:
+            lines.append('Нет данных для '+', '.join(sorted(absent))+'. Повторите аудит с доступом к сети.')
+        if catalog.get('stale'):
+            lines.append('Данные устарели. Обновите базу и повторите проверку.')
+        for path in inventory.get('unsupported', []) + inventory.get('dependency_gaps', []):
+            lines.append('Не все версии проверены — '+safe(path)+'. Сверьте состав поставки.')
     if missing_db:
         lines += ['Аудит неполный. База уязвимостей недоступна. Сверка версий пропущена. '
                   'При наличии интернета выполните `$infosec-audit Обнови базу` и повторите аудит.']
     rows = sorted(findings(report['checks']), key=lambda row: row[0])
     if rows:
-        if missing_db:
+        if lines[-1]:
             lines.append('')
         lines += ['| Что выявлено | Как исправить |', '|---|---|']
         for _, problem, action in dict.fromkeys(rows):
             lines.append(f'| {safe(problem)} | {safe(action)} |')
-    elif not missing_db:
+    elif not lines[-1]:
         lines.append('В выполненных проверках проблем не выявлено.')
     if not missing_db and any(check['missing'] for check in report['checks'].values()):
-        lines += ['', 'Часть проверок не завершена из-за нехватки данных.']
+        areas = {'scope':'среда', 'npm':'зависимости', 'software':'серверные пакеты',
+                 'network':'доступ', 'roles':'роли', 'restore':'восстановление', 'logs':'журналы',
+                 'auth':'вход', 'sessions':'сеансы', 'backup':'резервные копии', 'actions':'CI',
+                 'tls':'TLS', 'containers':'контейнеры', 'ports':'порты', 'build':'сборка',
+                 'secrets':'секреты','debug':'отладка','host':'сервер'}
+        gaps = [areas.get(k,k) for k,c in report['checks'].items() if c['missing']]
+        lines += ['', 'Проверены не полностью — '+', '.join(gaps)+'.']
+    host = report['checks'].get('host')
+    if host and not host['observations']:
+        lines.append('Сервер не проверен. Проверьте доступ по SSH и ключ сервера.')
+    elif host and any('Ubuntu' in gap for gap in host['missing']):
+        lines.append('Сведения об обновлениях сервера требуют проверки.')
     return '\n'.join(lines)+'\n'
 
 

@@ -1,5 +1,7 @@
 """Identify candidates by explicit package identifiers, never by description search."""
 from urllib.parse import unquote
+import re
+from packaging.utils import canonicalize_name
 
 from cards import blocks
 
@@ -10,16 +12,35 @@ def npm_name(product):
         raw = purl[8:]
         if not any(mark in raw for mark in ('?', '#')) and '@' not in raw[1:]:
             return unquote(raw)
+    if purl:
+        return None
     registry = product.get('collectionURL', '').rstrip('/').lower()
     if registry in ('https://registry.npmjs.org', 'https://www.npmjs.com', 'https://npmjs.com'):
         return product.get('packageName')
 
 
 def keys(product):
+    purl = product.get('packageURL','')
+    registry = product.get('collectionURL','').rstrip('/').lower()
+    package = product.get('packageName','')
+    if purl:
+        yield 'purl/'+purl
+        coordinate = purl.split('?',1)[0].split('#',1)[0]
+        bare = re.sub(r'(?<=\w)@[^/]+$', '', coordinate)
+        yield 'coordinate/'+unquote(bare)
+        if re.fullmatch(r'pkg:pypi/[\w.-]+', purl):
+            yield 'PyPI/'+canonicalize_name(purl[9:])
+    if registry and package:
+        yield 'registry/'+registry+'/'+package
+        if not purl and registry in ('https://pypi.org', 'https://pypi.org/simple', 'https://pypi.org/project'):
+            yield 'PyPI/'+canonicalize_name(package)
     name = npm_name(product)
     if name:
         yield 'npm/'+name
     product_name = product.get('product','').strip().lower()
+    vendor = product.get('vendor','').strip().lower()
+    if vendor and product_name and vendor not in ('n/a','unknown','unspecified','none','na'):
+        yield 'vendor/'+vendor+'/'+product_name
     if product_name in ('postgresql','nginx'):
         yield 'server/'+product_name
     if not name and not product.get('collectionURL') and not product.get('packageURL'):
@@ -47,7 +68,9 @@ def version_status(product, version, parse):
                     return item['status']
                 parse(start)
                 continue
-            if item.get('versionType') != 'semver':
+            allowed = ('pep440','python') if product.get('packageURL','').startswith('pkg:pypi/') or \
+                'pypi.org' in product.get('collectionURL','') else ('semver',)
+            if item.get('versionType') not in allowed:
                 return 'unknown'
             current = parse(version)
             if start != '0' and current < parse(start):

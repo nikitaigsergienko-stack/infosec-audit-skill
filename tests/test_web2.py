@@ -22,7 +22,7 @@ class Web2(unittest.TestCase):
             z.writestr(cid+'.json', json.dumps(data))
         self.hashes[1] = hashlib.sha256(self.delta.read_bytes()).hexdigest()
 
-    def test_default_launch(self):
+    def test_offline_launch_with_catalog(self):
         import os
         import subprocess
         import sys
@@ -32,7 +32,8 @@ class Web2(unittest.TestCase):
         self.write('compose.yaml', 'services: {web: {privileged: true}}')
         self.write('package-lock.json', {'lockfileVersion': 3, 'packages': {
             '': {}, 'node_modules/demo': {'version': '1.0.0'}}})
-        command = [sys.executable, '-I', '-B', str(test_audit.SCRIPTS / 'audit.py')]
+        # The fixture has fixed release dates. Exercise the offline CLI without live refresh.
+        command = [sys.executable, '-I', '-B', str(test_audit.SCRIPTS / 'audit.py'), 'audit', '.']
         env = dict(os.environ, INFOSEC_AUDIT_HOME=str(self.home))
         paths = json.loads(subprocess.check_output(command, cwd=self.root, env=env))
         report = json.loads(Path(paths['json']).read_bytes())
@@ -49,7 +50,7 @@ class Web2(unittest.TestCase):
         self.feeds()
         self.record(dict(title='Revised'))
         info = self.build()
-        self.assertEqual(info['schema'], 2)
+        self.assertEqual(info['schema'], 3)
         self.assertEqual(lookup(self.db, self.id)['containers']['cna']['title'], 'Revised')
         self.assertEqual(lookup(self.db, self.id)['sha256'], self.hashes[1])
         self.assertEqual(lookup(self.db, 'CVE-2026-2222')['state'], 'REJECTED')
